@@ -344,4 +344,116 @@ class SfxPipelineIntegrationTest {
         )
         assertEquals(3, res.rewriteCount)
     }
+
+    @Test
+    fun `pinned lmult output alias does not leak liveness into earlier high-pressure loops`() {
+        // Phase 1 uses all 10 address-pool registers (R1..R9, R11) while R12/R13 run hardware loop;
+        // Phase 2 reads `mul_lo = r4` after `lmult`. Because `lmult` implicitly writes R4, `mul_lo`
+        // must be killed at `lmult` rather than leaking live-in across Phase 1 and forcing spills.
+        val source =
+            """
+            function two_phase_mul
+                register mul_b = r6, mul_lo = r4
+                register p1, p2, p3, v1, v2, v3, a1, a2, a3
+                iwt p1, #$1000
+                iwt p2, #$2000
+                iwt p3, #$3000
+                ibt r12, #4
+                iwt r13, #@loop1
+            @loop1:
+                to v1
+                ldw (p1)
+                inc p1
+                to v2
+                ldw (p1)
+                inc p1
+                to v3
+                ldw (p1)
+                lm mul_b, ($0100)
+                from v1
+                to a1
+                fmult
+                from v3
+                to a2
+                fmult
+                from v1
+                to a3
+                fmult
+                with a1
+                add v2
+                with a3
+                sub a2
+                from a3
+                stw (p2)
+                from a1
+                stw (p3)
+                loop
+                inc p3
+
+                ibt mul_b, #3
+                from a1
+                lmult
+                move a2, mul_lo
+                sm ($0200), a2
+                return
+            endfunction
+            """.trimIndent()
+
+        val result = SfxCompiler().compileSource(source)
+        assertEquals(0, result.stats.spilledVariableCount, "Unexpected spills: ${result.warnings}\n${result.loweredSource}")
+        assertTrue(result.warnings.isEmpty(), "Unexpected warnings: ${result.warnings}")
+    }
+
+    @Test
+    fun `biased coloring coalesces call arguments into callee parameter registers`() {
+        val source =
+            """
+            function emit_quad p0, p1, p2, p3, uv_m, tex_id
+                register p0 = r1, p1 = r2, p2 = r3, p3 = r4, uv_m = r5, tex_id = r6
+                sm ($0100), p0
+                sm ($0102), p1
+                sm ($0104), p2
+                sm ($0106), p3
+                sm ($0108), uv_m
+                sm ($010A), tex_id
+                return
+            endfunction
+
+            function caller_fn
+                register ptr, v0, v1, v2, v3, uv, tex
+                iwt ptr, #$1000
+                ldw (ptr)
+                move v0, r0
+                inc ptr
+                inc ptr
+                ldw (ptr)
+                move v1, r0
+                inc ptr
+                inc ptr
+                ldw (ptr)
+                move v2, r0
+                inc ptr
+                inc ptr
+                ldw (ptr)
+                move v3, r0
+                iwt uv, #3
+                iwt tex, #1
+                call emit_quad v0, v1, v2, v3, uv, tex
+                return
+            endfunction
+            """.trimIndent()
+
+        val result = SfxCompiler().compileSource(source)
+        assertEquals(0, result.stats.spilledVariableCount, "Unexpected spills: ${result.warnings}")
+        val callerBody = result.loweredSource.substringAfter("function caller_fn")
+        val allocLine = callerBody.lines().first { it.contains("[sfx-optimizer] register") }
+        assertTrue(allocLine.contains("v0=r1"), "Expected v0=r1 in $allocLine")
+        assertTrue(allocLine.contains("v1=r2"), "Expected v1=r2 in $allocLine")
+        assertTrue(allocLine.contains("v2=r3"), "Expected v2=r3 in $allocLine")
+        assertTrue(allocLine.contains("v3=r4"), "Expected v3=r4 in $allocLine")
+        assertTrue(allocLine.contains("uv=r5"), "Expected uv=r5 in $allocLine")
+        assertTrue(allocLine.contains("tex=r6"), "Expected tex=r6 in $allocLine")
+        val callBlock = callerBody.substringAfter("ibt r6, #1").substringBefore("call emit_quad").trim()
+        assertTrue(callBlock.isEmpty(), "Expected zero parallel moves before call, got:\n$callBlock")
+    }
 }

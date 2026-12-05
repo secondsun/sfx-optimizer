@@ -99,6 +99,13 @@ object SfxProgramAnalyzer {
                     allocatedFunctionsMap,
                     cfgLiveness.liveAfterByLine,
                 )
+            val preferredMap =
+                SfxLivenessAnalyzer.computeRegisterPreferences(
+                    tokenizedFile,
+                    fnLines,
+                    declared,
+                    allocatedFunctionsMap,
+                )
             val memoryKeys = effects.values.flatMap { it.memoryAddressKeys }.toSet()
 
             val precolored = mutableMapOf<IntervalKey, Constants.Register>()
@@ -132,6 +139,7 @@ object SfxProgramAnalyzer {
                     memoryKeys = memoryKeys,
                     avoidMap = avoidMap,
                     preferKeepKeys = paramKeepKeys,
+                    preferredMap = preferredMap,
                     explicitlyUsedKeys = explicitlyUsedKeys,
                     activeIntervals = activeIntervals,
                 )
@@ -286,6 +294,13 @@ object SfxProgramAnalyzer {
             mainEffects.values
                 .flatMap { it.explicitReads.values + it.explicitWrites.values }
                 .toSet()
+        val mainPreferred =
+            SfxLivenessAnalyzer.computeRegisterPreferences(
+                tokenizedFile,
+                mainLines,
+                mainDeclared,
+                allocatedFunctionsMap,
+            )
         val (mainAllocations, mainScratchRegs) =
             allocateWithSpillScratch(
                 allocator = allocator,
@@ -293,6 +308,7 @@ object SfxProgramAnalyzer {
                 memoryKeys = mainMemoryKeys,
                 avoidMap = mainAvoid,
                 preferKeepKeys = emptySet(),
+                preferredMap = mainPreferred,
                 explicitlyUsedKeys = mainExplicitlyUsedKeys,
                 activeIntervals = mainActiveIntervals,
             )
@@ -413,10 +429,11 @@ object SfxProgramAnalyzer {
         memoryKeys: Set<IntervalKey>,
         avoidMap: Map<IntervalKey, Set<Constants.Register>>,
         preferKeepKeys: Set<IntervalKey>,
+        preferredMap: Map<IntervalKey, List<Constants.Register>>,
         explicitlyUsedKeys: Set<IntervalKey>,
         activeIntervals: Map<IntervalKey, Interval>,
     ): Pair<Map<IntervalKey, AllocationResult>, List<Constants.Register>> {
-        val initial = allocator.allocate(interference, memoryKeys, avoidMap, preferKeepKeys)
+        val initial = allocator.allocate(interference, memoryKeys, avoidMap, preferKeepKeys, preferredMap)
         val hasRealSpill =
             initial.any { (k, res) ->
                 k is IntervalKey.LabelKey &&
@@ -455,7 +472,7 @@ object SfxProgramAnalyzer {
                 .ifEmpty { scratchPreference.take(2) }
         val reducedPool = allocator.registerPool.filter { it !in chosenScratch }
         val spillAllocator = GraphColoringAllocator(registerPool = reducedPool)
-        val reallocated = spillAllocator.allocate(interference, memoryKeys, avoidMap, preferKeepKeys)
+        val reallocated = spillAllocator.allocate(interference, memoryKeys, avoidMap, preferKeepKeys, preferredMap)
         return reallocated to chosenScratch
     }
 

@@ -1025,6 +1025,29 @@ object SfxLivenessAnalyzer {
             effect.implicitWrites.forEach { addWrite(it, lineIdx) }
         }
 
+        // Propagate explicit/implicit hardware register writes (e.g. `lmult` writing R4, `plot` writing R1)
+        // onto any used symbolic variable pinned (`= rN`) to that register so it is not misclassified as
+        // uninitialized / loop-carried.
+        val forcedLabelsByReg = HashMap<Constants.Register, MutableList<IntervalKey.LabelKey>>()
+        for ((_, decl) in declaredRegisters) {
+            val forced = decl.forcedRegister ?: continue
+            val labelKey = IntervalKey.LabelKey(decl.name)
+            if (intervalsMap[labelKey]?.used() == true) {
+                forcedLabelsByReg.getOrPut(forced) { mutableListOf() }.add(labelKey)
+            }
+        }
+        if (forcedLabelsByReg.isNotEmpty()) {
+            for ((lineIdx, effect) in effects) {
+                for (key in effect.explicitWrites.values + effect.implicitWrites) {
+                    if (key is IntervalKey.RegisterKey) {
+                        forcedLabelsByReg[key.register]?.forEach { labelKey ->
+                            intervalsMap[labelKey]?.addWrite(lineIdx)
+                        }
+                    }
+                }
+            }
+        }
+
         for ((_, decl) in declaredRegisters) {
             val key = IntervalKey.LabelKey(decl.name)
             val intv = intervalsMap.getOrPut(key) { Interval(key) }
@@ -1129,9 +1152,19 @@ object SfxLivenessAnalyzer {
         val readsByLine = HashMap<Int, LinkedHashSet<IntervalKey>>()
         val writesByLine = HashMap<Int, LinkedHashSet<IntervalKey>>()
 
+        val forcedLabelsByReg = HashMap<Constants.Register, MutableList<IntervalKey.LabelKey>>()
+        for ((_, decl) in declaredRegisters) {
+            val forced = decl.forcedRegister ?: continue
+            val labelKey = IntervalKey.LabelKey(decl.name)
+            if (labelKey in activeKeys) {
+                forcedLabelsByReg.getOrPut(forced) { mutableListOf() }.add(labelKey)
+            }
+        }
+
         fun recordKey(
             target: LinkedHashSet<IntervalKey>,
             key: IntervalKey,
+            isWrite: Boolean = false,
         ) {
             if (key in activeKeys) {
                 target.add(key)
@@ -1144,16 +1177,20 @@ object SfxLivenessAnalyzer {
                         target.add(regKey)
                     }
                 }
+            } else if (isWrite && key is IntervalKey.RegisterKey) {
+                forcedLabelsByReg[key.register]?.forEach { labelKey ->
+                    target.add(labelKey)
+                }
             }
         }
 
         for ((lineIdx, eff) in effects) {
             val r = LinkedHashSet<IntervalKey>()
             val w = LinkedHashSet<IntervalKey>()
-            eff.explicitReads.values.forEach { recordKey(r, it) }
-            eff.implicitReads.forEach { recordKey(r, it) }
-            eff.explicitWrites.values.forEach { recordKey(w, it) }
-            eff.implicitWrites.forEach { recordKey(w, it) }
+            eff.explicitReads.values.forEach { recordKey(r, it, isWrite = false) }
+            eff.implicitReads.forEach { recordKey(r, it, isWrite = false) }
+            eff.explicitWrites.values.forEach { recordKey(w, it, isWrite = true) }
+            eff.implicitWrites.forEach { recordKey(w, it, isWrite = true) }
             if (r.isNotEmpty()) readsByLine[lineIdx] = r
             if (w.isNotEmpty()) writesByLine[lineIdx] = w
         }
@@ -1318,5 +1355,82 @@ object SfxLivenessAnalyzer {
             }
         }
         return avoid
+    }
+
+    /**
+     * Computes biased-coloring register preferences for symbolic variables from:
+     * 1. Call argument positions (`call callee arg0, ...`) matching callee parameter registers,
+     * 2. Call return targets (`: dest`) matching callee return register, and
+     * 3. Direct `move` / `moves` copies between a symbolic variable and a physical register.
+     *
+     * Preferences are ordered by descending frequency so frequently-used ABI bindings win ties.
+     */
+    fun computeRegisterPreferences(
+        file: TokenizedFile,
+        scopeLines: Set<Int>,
+        declaredRegisters: Map<String, DeclaredRegister>,
+        allocatedFunctions: Map<String, FunctionAnalysis>,
+    ): Map<IntervalKey, List<Constants.Register>> {
+        val counts = mutableMapOf<IntervalKey, MutableMap<Constants.Register, Int>>()
+
+        fun vote(
+            key: IntervalKey?,
+            reg: Constants.Register?,
+        ) {
+            if (key !is IntervalKey.LabelKey || reg == null) return
+            if (reg == Constants.Register.R0 ||
+                reg == Constants.Register.R10 ||
+                reg == Constants.Register.R14 ||
+                reg == Constants.Register.R15
+            ) {
+                return
+            }
+            val map = counts.getOrPut(key) { linkedMapOf() }
+            map[reg] = (map[reg] ?: 0) + 1
+        }
+
+        for (lineIdx in scopeLines.sorted()) {
+            val (_, bodyTokens) = splitLabelPrefix(getCodeTokens(file, lineIdx))
+            if (bodyTokens.isEmpty()) continue
+
+            if (FunctionSyntaxHelper.isCall(bodyTokens)) {
+                val call = parseCallStatement(bodyTokens) ?: continue
+                val callee = allocatedFunctions[call.target.lowercase(Locale.ROOT)] ?: continue
+                for ((idx, arg) in call.args.withIndex()) {
+                    if (arg is CallArg.RegOrVar && idx < callee.paramRegs.size) {
+                        val argKey = resolveKeyByName(arg.name, declaredRegisters)
+                        vote(argKey, callee.paramRegs[idx])
+                    }
+                }
+                if (call.dest != null && callee.returnReg != null) {
+                    val destKey = resolveKeyByName(call.dest, declaredRegisters)
+                    vote(destKey, callee.returnReg)
+                }
+                continue
+            }
+
+            val mnemonic = bodyTokens[0].text().lowercase(Locale.ROOT)
+            if ((mnemonic == "move" || mnemonic == "moves") && bodyTokens.size >= 4) {
+                // Pattern: move dst, src
+                val dstTok = bodyTokens[1].text()
+                val commaTok = bodyTokens[2].text()
+                val srcTok = bodyTokens[3].text()
+                if (commaTok == ",") {
+                    val dstKey = resolveKeyByName(dstTok, declaredRegisters)
+                    val srcKey = resolveKeyByName(srcTok, declaredRegisters)
+                    if (dstKey is IntervalKey.RegisterKey && srcKey is IntervalKey.LabelKey) {
+                        vote(srcKey, dstKey.register)
+                    } else if (srcKey is IntervalKey.RegisterKey && dstKey is IntervalKey.LabelKey) {
+                        vote(dstKey, srcKey.register)
+                    }
+                }
+            }
+        }
+
+        return counts.mapValues { (_, regCounts) ->
+            regCounts.entries
+                .sortedByDescending { it.value }
+                .map { it.key }
+        }
     }
 }

@@ -101,6 +101,7 @@ class GraphColoringAllocator(
         memoryKeys: Set<IntervalKey> = emptySet(),
         avoidMap: Map<IntervalKey, Set<Constants.Register>> = emptyMap(),
         preferKeepKeys: Set<IntervalKey> = emptySet(),
+        preferredMap: Map<IntervalKey, List<Constants.Register>> = emptyMap(),
     ): Map<IntervalKey, AllocationResult> {
         val colors = mutableMapOf<IntervalKey, Constants.Register>()
 
@@ -178,9 +179,14 @@ class GraphColoringAllocator(
 
             val pool = if (node in memoryKeys) primaryPool else extendedPool
             val avoid = avoidMap[node] ?: emptySet()
+            val prefs = preferredMap[node].orEmpty()
 
-            // First prefer registers not clobbered by calls across which `node` is live
-            val preferred = pool.firstOrNull { it !in usedColors && it !in avoid }
+            // Prefer ABI/move-coalesced registers first, while still avoiding registers
+            // clobbered by calls across which `node` is live.
+            val preferred =
+                prefs.firstOrNull { it in pool && it !in usedColors && it !in avoid }
+                    ?: pool.firstOrNull { it !in usedColors && it !in avoid }
+                    ?: prefs.firstOrNull { it in pool && it !in usedColors }
             val chosen = preferred ?: pool.firstOrNull { it !in usedColors }
 
             if (chosen != null) {
