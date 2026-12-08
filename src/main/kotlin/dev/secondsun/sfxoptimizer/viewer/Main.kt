@@ -26,6 +26,10 @@ fun main(args: Array<String>) {
     var i = 0
     while (i < args.size) {
         when (val arg = args[i]) {
+            "--help", "-h" -> {
+                println(usageText())
+                return
+            }
             "--compile", "-c" -> {
                 if (i + 1 < args.size) {
                     compileInput = args[i + 1]
@@ -176,6 +180,32 @@ fun main(args: Array<String>) {
         server.stop()
     }
 }
+
+internal fun usageText(): String =
+    """
+    Usage: sfx-optimizer [options] [initialFile]
+
+    Compiler mode:
+      -c, --compile <file>         Compile/optimize SuperFX .sgs source file
+      -o, --output <file>          Write lowered assembly output (default: stdout)
+      -I, --include <dir>          Add include search directory (repeatable, also -I<dir>)
+      -MD, --depfile <file>        Emit Make dependency file
+      -MT, --dep-target <target>   Target name for dependency file
+      --inline-threshold <n>       Max instruction count for auto-inlining (default: 60)
+      --no-inline                  Disable function auto-inlining
+      --no-hoist                   Disable loop caller-save hoisting
+      --no-peephole                Disable post-allocation peephole pass
+      --no-debug-lines             Omit source line directives from lowered output
+      --Werror                     Treat optimizer warnings as fatal errors
+      --stats                      Print compilation statistics to stderr
+
+    Viewer mode (when --compile is omitted):
+      -p, --port <port>            HTTP liveness viewer port (default: 8080)
+      --no-browser                 Do not open default web browser
+
+    General:
+      -h, --help                   Show this help message and exit
+    """.trimIndent()
 
 private fun writeDepfile(
     depFile: File,
