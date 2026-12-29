@@ -495,7 +495,7 @@ class SfxInliner(
         param: String,
         body: List<String>,
     ): Boolean {
-        val word = Regex("""(?<![\w@.$#])${Regex.escape(param)}(?![\w:])""", RegexOption.IGNORE_CASE)
+        val word = Regex("""(?<![\w@.$#:])${Regex.escape(param)}(?![\w:])""", RegexOption.IGNORE_CASE)
         for (line in body) {
             val b = bodyOf(line)
             if (b.isEmpty()) continue
@@ -658,7 +658,7 @@ class SfxInliner(
                 null
             } else {
                 Regex(
-                    """(?<![\w@.$#])(${rename.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }})(?![\w:])""",
+                    """(?<![\w@.$#:])(${rename.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }})(?![\w:])""",
                     RegexOption.IGNORE_CASE,
                 )
             }

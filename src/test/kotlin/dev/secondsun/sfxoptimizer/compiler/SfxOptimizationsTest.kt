@@ -252,6 +252,30 @@ class SfxOptimizationsTest {
     }
 
     @Test
+    fun `inliner preserves struct member names matching callee locals or params`() {
+        val src =
+            """
+            inline function write_bank bank, value
+                register word
+                move word, value
+                sm (STATE_BUF + rncbuffer::bank), bank
+                sm (STATE_BUF + rncbuffer::word), word
+                return
+            endfunction
+
+            register b, v
+            ibt b, #1
+            ibt v, #42
+            call write_bank b, v
+            stop
+            """.trimIndent()
+        val inlined = SfxInliner().inline(src)
+        assertTrue(inlined.contains("sm (STATE_BUF + rncbuffer::bank), b"), inlined)
+        assertTrue(inlined.contains("sm (STATE_BUF + rncbuffer::word), __inline_write_bank_0_word"), inlined)
+        assertFalse(inlined.contains("rncbuffer::__inline_"), inlined)
+    }
+
+    @Test
     fun `inliner skips call site when body invokes macro defined after call site`() {
         val src =
             """

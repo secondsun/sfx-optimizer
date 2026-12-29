@@ -60,13 +60,20 @@ object SfxLivenessAnalyzer {
         if (idx > 0 && tokens[idx - 1].text() == "::") return true
         if (idx + 1 < tokens.size && tokens[idx + 1].text() == "::") return true
 
+        val mnemonic = tokens.firstOrNull()?.text()?.lowercase(Locale.ROOT)
+        val isDirectMem = mnemonic == "sm" || mnemonic == "lm"
+
         var i = idx - 1
         var parenDepth = 0
         while (i >= 0) {
             val t = tokens[i].text()
             if (t == ")") parenDepth++
             if (t == "(") {
-                if (parenDepth > 0) parenDepth--
+                if (parenDepth > 0) {
+                    parenDepth--
+                } else if (isDirectMem) {
+                    return true
+                }
             }
             if (parenDepth <= 0 && (t == "," || t == ":")) {
                 break

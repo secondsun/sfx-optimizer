@@ -424,4 +424,102 @@ class SfxCompilerTest {
         assertTrue(result.warnings.isEmpty(), "Expected zero unresolved macro warnings on .struct fields: ${result.warnings}")
         assertTrue("idx_val" in result.mainAllocations, "Expected idx_val to be allocated in dead gap")
     }
+
+    @Test
+    fun `test sm and lm direct memory operands are not replaced with same-named register alias`() {
+        val source =
+            """
+            .segment "GSURAM"
+            PRODUCED:
+                .res 2
+            .segment "GSUCODE"
+            register produced
+            lm produced, (PRODUCED)
+            inc produced
+            sm (PRODUCED), produced
+            stop
+            """.trimIndent()
+
+        val compiled = SfxCompiler(enableInlining = false, enablePeephole = false).compileSource(source)
+        val reg = compiled.mainAllocations["produced"]
+        assertNotNull(reg)
+        val r = reg.name.lowercase()
+        assertTrue(compiled.loweredSource.contains("lm $r, (PRODUCED)"), "Expected lm to preserve (PRODUCED):\n${compiled.loweredSource}")
+        assertTrue(compiled.loweredSource.contains("sm (PRODUCED), $r"), "Expected sm to preserve (PRODUCED):\n${compiled.loweredSource}")
+    }
+
+    @Test
+    fun `test spilled return variable is assigned returnReg and reloaded before return`() {
+        val source =
+            """
+            function helper x : y
+                move y, x
+                return y
+            endfunction
+
+            function spill_return arg : ret_val
+                register a, b, c, d, e, f, g, h, i, j, k, l
+                iwt ret_val, #7
+                iwt a, #1
+                iwt b, #2
+                iwt c, #3
+                iwt d, #4
+                iwt e, #5
+                iwt f, #6
+                iwt g, #8
+                iwt h, #9
+                iwt i, #10
+                iwt j, #11
+                iwt k, #12
+                iwt l, #13
+                call helper arg : arg
+                with ret_val
+                add a
+                with ret_val
+                add b
+                with ret_val
+                add c
+                with ret_val
+                add d
+                with ret_val
+                add e
+                with ret_val
+                add f
+                with ret_val
+                add g
+                with ret_val
+                add h
+                with ret_val
+                add i
+                with ret_val
+                add j
+                with ret_val
+                add k
+                with ret_val
+                add l
+                return ret_val
+            endfunction
+
+            register in_val, out_val
+            iwt in_val, #0
+            call spill_return in_val : out_val
+            stop
+            """.trimIndent()
+
+        val compiled = SfxCompiler(enableInlining = false, enablePeephole = false).compileSource(source)
+        val fnInfo = compiled.functionInfos["spill_return"]
+        assertNotNull(fnInfo)
+        assertTrue(compiled.stats.spilledVariableCount > 0, "Expected at least one spilled variable in spill_return")
+        assertNotNull(fnInfo.returnReg, "Expected non-null returnReg even when return variable is spilled")
+
+        val retReg = fnInfo.returnReg!!.name.lowercase()
+        val lines = compiled.loweredSource.lines().map { it.trim() }
+        val retIdx = lines.indexOfLast { it == "return" }
+        assertTrue(retIdx > 0, "Expected return instruction in lowered source")
+        val beforeReturn = lines.subList(maxOf(0, retIdx - 12), retIdx).joinToString("\n")
+        assertTrue(
+            beforeReturn.contains("ldw ($retReg)") || beforeReturn.contains("move $retReg,"),
+            "Expected spilled return value to be reloaded into $retReg before return:\n$beforeReturn",
+        )
+    }
 }

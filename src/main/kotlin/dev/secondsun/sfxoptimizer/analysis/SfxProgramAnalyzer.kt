@@ -176,7 +176,13 @@ object SfxProgramAnalyzer {
             val returnReg =
                 fn.effectiveReturnVar?.let { ret ->
                     val lower = ret.lowercase(Locale.ROOT)
-                    Constants.register(lower) ?: varToReg[lower]
+                    Constants.register(lower)
+                        ?: varToReg[lower]
+                        ?: if (lower in spilledVars) {
+                            scratchRegs.firstOrNull() ?: Constants.Register.R1
+                        } else {
+                            null
+                        }
                 }
 
             val clobbered = mutableSetOf<Constants.Register>()
